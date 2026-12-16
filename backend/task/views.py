@@ -1,10 +1,9 @@
-from django.db.models import Q
 from rest_framework import viewsets
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from user.permissions import IsManagerOrAdmin
 
-from .models import Task
+from .access import visible_tasks
 from .serializers import TaskSerializer
 
 
@@ -13,11 +12,7 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        tasks = Task.objects.all()
-        if user.role == "manager":
-            tasks = tasks.filter(Q(project__manager=user) | Q(assignee=user))
-        elif user.role != "admin":
-            tasks = tasks.filter(assignee=user)
+        tasks = visible_tasks(user)
         # фильтры: ?status=new&priority=3&project=1
         for name in ("status", "priority", "project"):
             value = self.request.query_params.get(name)
