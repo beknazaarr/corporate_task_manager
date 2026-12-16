@@ -6,9 +6,11 @@ from .models import Comment
 
 
 class CommentSerializer(serializers.ModelSerializer):
+    author_name = serializers.StringRelatedField(source="author")
+
     class Meta:
         model = Comment
-        fields = ("id", "task", "author", "text", "created_at")
+        fields = ("id", "task", "author", "text", "created_at", "author_name")
         read_only_fields = ("author",)
 
     def validate_task(self, task):
