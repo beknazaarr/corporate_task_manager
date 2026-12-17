@@ -50,8 +50,8 @@ function authPage(page) {
     confirm: ["Новый пароль", field("uid", "uid из письма") + field("token", "token из письма") + field("new_password", "Новый пароль", "password")],
   };
   const [title, fields] = views[page];
-  app.innerHTML = `<h2>${title}</h2><form id="auth">${fields}<button>Отправить</button></form>
-    <a href="#login">Вход</a> · <a href="#register">Регистрация</a> · <a href="#reset">Забыли пароль?</a>`;
+  app.innerHTML = `<div class="card auth"><h2>${title}</h2><form id="auth">${fields}<button>Отправить</button></form>
+    <a href="#login">Вход</a> · <a href="#register">Регистрация</a> · <a href="#reset">Забыли пароль?</a></div>`;
   onSubmit("#auth", async form => {
     const data = Object.fromEntries(form);
     const url = {login: "login/", register: "register/", reset: "password-reset/", confirm: "password-reset/confirm/"}[page];
@@ -88,13 +88,27 @@ function bindTaskForm(url, method) {
 const pages = {
   async tasks(id) {
     if (id) return taskPage(id);
-    const filter = sessionStorage.getItem("status") || "";
-    const tasks = await request("tasks/?status=" + filter);
-    app.innerHTML = `<h2>Задачи</h2>${boss() ? await taskForm() : ""}
-      <p><select id="filter"><option value="">Все статусы</option>${options(STATUS, filter)}</select></p>
-      ${tasks.map(t => `<a class="card ${t.is_overdue ? "late" : ""}" href="#tasks/${t.id}"><b>${esc(t.title)}</b><br>
-        <small>${esc(t.project_name)} · ${STATUS[t.status]} · ${PRIORITY[t.priority]} · ${date(t.deadline)}</small></a>`).join("") || "Задач нет"}`;
-    $("#filter").onchange = e => { sessionStorage.setItem("status", e.target.value); route(); };
+    const tasks = await request("tasks/");
+    const card = t => `<a class="card task ${t.is_overdue && t.status !== "done" ? "late" : ""}" draggable="true" data-id="${t.id}" href="#tasks/${t.id}">
+      <b>${esc(t.title)}</b><br><small>${esc(t.project_name)}<br>${esc(t.assignee_name || "Без исполнителя")}</small><br>
+      <span class="tag p${t.priority}">${PRIORITY[t.priority]}</span><span class="tag date">${date(t.deadline)}</span></a>`;
+    app.innerHTML = `<h2>Задачи</h2>${boss() ? await taskForm() : ""}<div class="board">
+      ${Object.entries(STATUS).map(([key, name]) => {
+        const list = tasks.filter(t => t.status === key);
+        return `<section class="column" data-status="${key}" style="--c:var(--${key})"><h3>${name}<span>${list.length}</span></h3>
+          ${list.map(card).join("") || "<small>Перетащите задачу сюда</small>"}</section>`;
+      }).join("")}</div>`;
+    app.querySelectorAll(".task").forEach(el => el.ondragstart = e => e.dataTransfer.setData("text/task", el.dataset.id));
+    app.querySelectorAll(".column").forEach(col => {
+      col.ondragover = e => { e.preventDefault(); col.classList.add("over"); };
+      col.ondragleave = () => col.classList.remove("over");
+      col.ondrop = e => {
+        e.preventDefault();
+        col.classList.remove("over");
+        const id = e.dataTransfer.getData("text/task");
+        if (id) request(`tasks/${id}/`, "PATCH", {status: col.dataset.status}).then(route).catch(fail);
+      };
+    });
     bindTaskForm("tasks/", "POST");
   },
 
@@ -125,10 +139,27 @@ const pages = {
   },
 
   async reports() {
-    const [s, rows] = await Promise.all([request("reports/summary/"), request("reports/employees/")]);
-    app.innerHTML = `<h2>Отчёты</h2><div class="card">Всего: ${s.total} · Выполнено: ${s.done} · Не выполнено: ${s.not_done} · Просрочено: ${s.overdue}</div>
-      <table><tr><th>Сотрудник</th><th>Задач</th><th>Выполнено</th><th>С опозданием</th></tr>
-      ${rows.map(r => `<tr><td>${esc(r.assignee__username)}</td><td>${r.total}</td><td>${r.done_percent}%</td><td>${r.late}</td></tr>`).join("")}</table>`;
+    const [s, rows, projects, tasks] = await Promise.all(
+      ["reports/summary/", "reports/employees/", "reports/projects/", "tasks/"].map(url => request(url)));
+    const stat = (name, value, color) => `<div class="card" style="--c:var(--${color})">${name}<b>${value}</b></div>`;
+    const bar = (name, text, percent, color = "blue") => `<div>${esc(name)} <small>${text}</small></div>
+      <div class="bar"><span style="width:${percent}%;--c:var(--${color})"></span></div>`;
+    let from = 0;
+    const counts = Object.keys(STATUS).map(k => [k, tasks.filter(t => t.status === k).length]);
+    const slices = counts.map(([k, n]) => {
+      const start = from;
+      from += tasks.length ? n * 100 / tasks.length : 0;
+      return `var(--${k}) ${start}% ${from}%`;
+    }).join(",");
+    app.innerHTML = `<h2>Отчёты</h2><div class="stats">${stat("Всего задач", s.total, "ink")}
+      ${stat("Выполнено", s.done, "done")}${stat("Не выполнено", s.not_done, "in_progress")}${stat("Просрочено", s.overdue, "late")}</div>
+      <div class="grid"><div class="card"><h3>Задачи по статусам</h3>
+        <div class="donut" style="background:${tasks.length ? `conic-gradient(${slices})` : "var(--line)"}"></div>
+        ${counts.map(([k, n]) => `<div class="legend" style="--c:var(--${k})"><i></i>${STATUS[k]}: ${n}</div>`).join("")}</div>
+      <div class="card"><h3>Эффективность сотрудников</h3>${rows.map(r =>
+        bar(r.assignee__username, `${r.done} из ${r.total}, с опозданием: ${r.late}`, r.done_percent, "done")).join("") || "Нет данных"}</div>
+      <div class="card"><h3>Прогресс проектов</h3>${projects.map(p =>
+        bar(p.name, `${p.progress}%, просрочено: ${p.overdue}`, p.progress)).join("") || "Нет проектов"}</div></div>`;
   },
 };
 
@@ -166,7 +197,7 @@ async function route() {
       return authPage(["register", "reset", "confirm"].includes(page) ? page : "login");
     }
     me = await request("users/me/");
-    $("#nav").innerHTML = `<a href="#tasks">Задачи</a><a href="#projects">Проекты</a><a href="#notifications">Уведомления</a>
+    $("#nav").innerHTML = `<strong>TaskFlow</strong><a href="#tasks">Задачи</a><a href="#projects">Проекты</a><a href="#notifications">Уведомления</a>
       ${boss() ? '<a href="#reports">Отчёты</a>' : ""}<a href="#" id="logout">Выйти (${esc(me.username)})</a>`;
     $("#logout").onclick = async e => {
       e.preventDefault();
@@ -174,6 +205,7 @@ async function route() {
       localStorage.removeItem("token");
       location.hash = "login";
     };
+    document.querySelector(`#nav a[href="#${page}"]`)?.classList.add("active");
     await (pages[page] || pages.tasks)(id);
   } catch (error) { fail(error); }
 }
