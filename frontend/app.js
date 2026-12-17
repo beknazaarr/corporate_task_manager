@@ -56,7 +56,7 @@ function authPage(page) {
     const data = Object.fromEntries(form);
     const url = {login: "login/", register: "register/", reset: "password-reset/", confirm: "password-reset/confirm/"}[page];
     const result = await request("users/" + url, "POST", data);
-    if (page === "login") { localStorage.setItem("token", result.token); location.hash = "tasks"; }
+    if (page === "login") { localStorage.setItem("token", result.token); location.hash = "home"; }
     else location.hash = page === "reset" ? "confirm" : "login";
   });
 }
@@ -317,15 +317,44 @@ Object.assign(pages, {
   },
 });
 
+pages.home = async function () {
+  const [tasks, projects, notes] = await Promise.all(["tasks/", "projects/", "notifications/"].map(url => request(url)));
+  const now = Date.now(), week = now + 7 * 24 * 3600 * 1000;
+  const open = tasks.filter(t => t.status !== "done").sort((a, b) => (a.deadline ? Date.parse(a.deadline) : Infinity) - (b.deadline ? Date.parse(b.deadline) : Infinity));
+  const late = open.filter(t => t.is_overdue);
+  const soon = open.filter(t => t.deadline && !t.is_overdue && Date.parse(t.deadline) <= week);
+  const review = open.filter(t => t.status === "review");
+  const unread = notes.filter(n => !n.is_read).slice(0, 5);
+  const hour = new Date().getHours();
+  const hello = hour >= 5 && hour < 12 ? "Доброе утро" : hour >= 12 && hour < 18 ? "Добрый день" : hour >= 18 && hour < 23 ? "Добрый вечер" : "Доброй ночи";
+  const scope = {employee: "Ваши задачи на сегодня и неделю", manager: "Что происходит в ваших проектах", admin: "Обзор по всей компании"}[me.role];
+  const stat = (name, value, color) => `<div class="card" style="--c:var(--${color})">${name}<b>${value}</b></div>`;
+  const list = (title, items, empty) => `<div class="card"><h3>${title}</h3>${items.map(t => `<a class="row" href="#tasks/${t.id}">
+      <span><b>${esc(t.title)}</b><br><small>${esc(t.assignee_name || "Без исполнителя")}, ${esc(t.project_name)}</small></span>
+      <span class="tag ${t.is_overdue ? "p3" : ""}">${date(t.deadline)}</span></a>`).join("") || `<small>${empty}</small>`}</div>`;
+  app.innerHTML = `<div class="hero"><div><h2>${hello}, ${esc(me.first_name || me.username)}</h2>${scope}</div>
+      <a class="hero-button" href="#tasks">Открыть доску</a></div>
+    <div class="stats">${stat("Активные задачи", open.length, "in_progress")}${stat("На проверке", review.length, "review")}
+      ${stat("Просроченные", late.length, "late")}${stat("Выполненные", tasks.length - open.length, "done")}</div>
+    <div class="grid">${list("Просроченные", late, "Просроченных задач нет")}
+      ${list("Срок на этой неделе", soon, "На этой неделе сроков нет")}
+      ${boss() ? list("Ждут проверки", review, "Проверять пока нечего") : ""}
+      <div class="card"><h3>Проекты в работе</h3>${projects.filter(p => p.status !== "completed").map(p =>
+        `<a class="row column-row" href="#projects/${p.id}"><span>${esc(p.name)} <small>${p.progress}%</small></span>
+         <progress value="${p.progress}" max="100"></progress></a>`).join("") || "<small>Нет активных проектов</small>"}</div>
+      <div class="card"><h3>Новые уведомления</h3>${unread.map(n => `<a class="row" href="#notifications">${esc(n.message)}</a>`).join("") || "<small>Всё прочитано</small>"}</div>
+    </div>`;
+};
+
 async function route() {
-  const [page, id] = (location.hash.slice(1) || "tasks").split("/");
+  const [page, id] = (location.hash.slice(1) || "home").split("/");
   try {
     if (!localStorage.getItem("token")) {
       $("#nav").innerHTML = "";
       return authPage(["register", "reset", "confirm"].includes(page) ? page : "login");
     }
     me = await request("users/me/");
-    $("#nav").innerHTML = `<strong>TaskFlow</strong><a href="#tasks">Задачи</a><a href="#projects">Проекты</a><a href="#notifications">Уведомления</a>
+    $("#nav").innerHTML = `<strong>TaskFlow</strong><a href="#home">Главная</a><a href="#tasks">Задачи</a><a href="#projects">Проекты</a><a href="#notifications">Уведомления</a>
       ${boss() ? '<a href="#reports">Отчёты</a>' : ""}${me.role === "admin" ? '<a href="#users">Сотрудники</a><a href="#departments">Отделы</a>' : ""}<a href="#profile">Профиль</a><a href="#" id="logout">Выйти (${esc(me.username)})</a>`;
     $("#logout").onclick = async e => {
       e.preventDefault();
@@ -336,7 +365,7 @@ async function route() {
     document.querySelector(`#nav a[href="#${page}"]`)?.classList.add("active");
     const unread = (await request("notifications/")).filter(n => !n.is_read).length;
     if (unread) $('#nav a[href="#notifications"]').insertAdjacentHTML("beforeend", `<span class="badge">${unread}</span>`);
-    await (pages[page] || pages.tasks)(id);
+    await (pages[page] || pages.home)(id);
   } catch (error) { fail(error); }
 }
 

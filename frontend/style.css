@@ -54,3 +54,11 @@ progress { width:100%; height:10px; accent-color:var(--done); }
 label input { display:block; width:100%; }
 .danger.edit { border-color:var(--blue); color:var(--blue); }
 textarea { min-height:80px; }
+.hero { display:flex; flex-wrap:wrap; gap:16px; justify-content:space-between; align-items:center; background:var(--ink); color:#fff; border-radius:18px; padding:26px 28px; margin-bottom:16px; }
+.hero h2 { margin:0 0 4px; }
+.hero-button { background:#fff; color:var(--ink); font-weight:800; padding:12px 18px; border-radius:10px; }
+.grid h3 { margin-top:0; }
+.row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 0; border-top:1px solid var(--line); color:inherit; }
+.row .tag { margin:0; white-space:nowrap; }
+.row:hover b { color:var(--blue); }
+.column-row { flex-direction:column; align-items:stretch; }
