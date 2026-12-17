@@ -62,7 +62,10 @@ function authPage(page) {
 }
 
 async function taskForm(task) {
-  const [projects, users] = await Promise.all([request("projects/"), request("users/")]);
+  const [all, users] = await Promise.all([request("projects/"), request("users/")]);
+  const projects = all.filter(p => me.role === "admin" || p.manager === me.id);
+  if (!projects.length) return "";
+  managed = projects;
   const names = Object.fromEntries(users.map(u => [u.id, u.username]));
   const local = task?.deadline ? new Date(new Date(task.deadline) - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
   return `<details><summary>${task ? "Редактировать" : "Новая задача"}</summary><form id="task">
@@ -75,7 +78,22 @@ async function taskForm(task) {
     <button>Сохранить</button></form></details>`;
 }
 
+let managed = [];
+
 function bindTaskForm(url, method) {
+  const select = $('#task [name="project"]');
+  if (select) {
+    const limit = () => {
+      const project = managed.find(p => p.id == select.value);
+      for (const option of $('#task [name="assignee"]').options) {
+        option.hidden = option.disabled = !!option.value &&
+          ![project.manager, ...project.members].includes(Number(option.value));
+        if (option.disabled && option.selected) option.parentElement.value = "";
+      }
+    };
+    select.onchange = limit;
+    limit();
+  }
   onSubmit("#task", async form => {
     const data = Object.fromEntries(form);
     data.assignee ||= null;
@@ -131,18 +149,31 @@ const pages = {
   async projects(id) {
     const [projects, users] = await Promise.all([request("projects/"), boss() ? request("users/") : []]);
     const project = projects.find(p => p.id == id);
-    const canEdit = project && (me.role === "admin" || project.manager === me.id);
-    const form = `<form id="project">${field("name", "Название проекта", "text", project?.name)}
+    if (id && !project) throw new Error("Проект не найден");
+    const canEdit = project && (me.role === "admin" || (boss() && project.manager === me.id));
+    const states = {planned: "Запланирован", active: "В работе", completed: "Завершён"};
+    const names = list => Object.fromEntries(list.map(u => [u.id, u.username]));
+    const form = `<form id="project">${input("name", "Название проекта", project?.name, "text", true)}
+      <textarea name="description" placeholder="Описание">${esc(project?.description)}</textarea>
+      ${input("deadline", "Срок", project?.deadline, "date")}
+      <label>Статус <select name="status">${options(states, project?.status)}</select></label>
+      ${me.role === "admin" ? `<label>Руководитель <select name="manager">${options(names(users.filter(u => u.is_active && u.role !== "employee")), project?.manager ?? me.id)}</select></label>` : ""}
       <label>Участники (Ctrl для выбора нескольких)</label><select name="members" multiple>
-      ${users.map(u => `<option value="${u.id}" ${project?.members.includes(u.id) ? "selected" : ""}>${esc(u.username)}</option>`).join("")}
+      ${users.filter(u => u.is_active || project?.members.includes(u.id)).map(u => `<option value="${u.id}" ${project?.members.includes(u.id) ? "selected" : ""}>${esc(u.username)}</option>`).join("")}
       </select><button>Сохранить</button></form>`;
-    app.innerHTML = id ? `<h2>${esc(project?.name)}</h2>${canEdit ? form : ""}` :
-      `<h2>Проекты</h2>${boss() ? form : ""}` + projects.map(p => `<a class="card" href="#projects/${p.id}">
-        <b>${esc(p.name)}</b><br><progress value="${p.progress}" max="100"></progress> ${p.progress}%</a>`).join("");
+    const info = p => `<small>${states[p.status]}, срок: ${p.deadline ? new Date(p.deadline).toLocaleDateString("ru-RU") : "не задан"}</small>`;
+    app.innerHTML = id
+      ? `<h2>${esc(project.name)}</h2><div class="card">${esc(project.description)}<br>${info(project)}<br>
+         <progress value="${project.progress}" max="100"></progress> ${project.progress}%</div>${canEdit ? form : ""}`
+      : `<h2>Проекты</h2>${boss() ? `<details><summary>Новый проект</summary>${form}</details>` : ""}` +
+        projects.map(p => `<a class="card" href="#projects/${p.id}"><b>${esc(p.name)}</b><br>${info(p)}<br>
+          <progress value="${p.progress}" max="100"></progress> ${p.progress}%</a>`).join("");
     if (canEdit) deleteButton("Удалить проект", `projects/${id}/`, "projects");
     onSubmit("#project", async data => {
-      await request(id ? `projects/${id}/` : "projects/", id ? "PATCH" : "POST",
-        {name: data.get("name"), members: data.getAll("members")});
+      const body = Object.fromEntries(data);
+      body.members = data.getAll("members");
+      body.deadline ||= null;
+      await request(id ? `projects/${id}/` : "projects/", id ? "PATCH" : "POST", body);
       route();
     });
   },
@@ -184,18 +215,32 @@ const pages = {
 async function taskPage(id) {
   const [t, comments, files] = await Promise.all(
     [request(`tasks/${id}/`), request("comments/?task=" + id), request("attachments/")]);
+  const manage = me.role === "admin" || (boss() && t.project_manager === me.id);
   app.innerHTML = `<h2>${esc(t.title)}</h2><div class="card">${esc(t.description)}<br>
     <small>${esc(t.project_name)} · Исполнитель: ${esc(t.assignee_name || "не назначен")} · ${PRIORITY[t.priority]} · ${date(t.deadline)}</small></div>
-    <p>Статус: <select id="status">${options(STATUS, t.status)}</select></p>${boss() ? await taskForm(t) : ""}
-    <h3>Файлы</h3>${files.filter(f => f.task === t.id).map(f => `<p><a href="#" data-file="${f.id}">${esc(f.filename)}</a></p>`).join("")}
+    <p>Статус: <select id="status">${options(STATUS, t.status)}</select></p>${manage ? await taskForm(t) : ""}
+    <h3>Файлы</h3>${files.filter(f => f.task === t.id).map(f => `<p><a href="#" data-file="${f.id}">${esc(f.filename)}</a> ${manage || f.uploaded_by === me.id ? `<button class="danger" data-remove="attachments/${f.id}/">Удалить</button>` : ""}</p>`).join("")}
     <form id="upload"><input type="file" name="file" required><button>Загрузить</button></form>
-    <h3>Комментарии</h3>${comments.map(c => `<div class="card"><small>${esc(c.author_name)} · ${date(c.created_at)}</small><br>${esc(c.text)}</div>`).join("")}
+    <h3>Комментарии</h3>${comments.map(c => `<div class="card"><small>${esc(c.author_name)} · ${date(c.created_at)}</small><br><span>${esc(c.text)}</span><p>
+      ${c.author === me.id ? `<button class="danger edit" data-edit="${c.id}">Изменить</button>` : ""}
+      ${c.author === me.id || me.role === "admin" ? `<button class="danger" data-remove="comments/${c.id}/">Удалить</button>` : ""}</p></div>`).join("")}
     <form id="comment"><textarea name="text" required></textarea><button>Отправить</button></form>`;
-  if (boss()) deleteButton("Удалить задачу", `tasks/${id}/`, "tasks");
+  if (manage) deleteButton("Удалить задачу", `tasks/${id}/`, "tasks");
   $("#status").onchange = e => request(`tasks/${id}/`, "PATCH", {status: e.target.value}).then(route).catch(fail);
   bindTaskForm(`tasks/${id}/`, "PATCH");
   onSubmit("#upload", async data => { data.append("task", id); await request("attachments/", "POST", data); route(); });
   onSubmit("#comment", async data => { await request("comments/", "POST", {task: id, text: data.get("text")}); route(); });
+  app.querySelectorAll("[data-remove]").forEach(button => button.onclick = () =>
+    confirm("Удалить?") && request(button.dataset.remove, "DELETE").then(route).catch(fail));
+  app.querySelectorAll("[data-edit]").forEach(button => button.onclick = () => {
+    const comment = comments.find(c => c.id == button.dataset.edit);
+    const card = button.closest(".card");
+    card.innerHTML = `<form><textarea name="text" required>${esc(comment.text)}</textarea><button>Сохранить</button></form>`;
+    card.querySelector("form").onsubmit = e => {
+      e.preventDefault();
+      request(`comments/${comment.id}/`, "PATCH", {text: new FormData(e.target).get("text")}).then(route).catch(fail);
+    };
+  });
   app.querySelectorAll("[data-file]").forEach(link => link.onclick = async e => {
     e.preventDefault();
     const res = await fetch(`/api/attachments/${link.dataset.file}/download/`,

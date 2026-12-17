@@ -5,13 +5,14 @@ from .models import Task
 
 class TaskSerializer(serializers.ModelSerializer):
     is_overdue = serializers.BooleanField(read_only=True)
+    project_manager = serializers.IntegerField(source="project.manager_id", read_only=True)
     project_name = serializers.StringRelatedField(source="project")
     assignee_name = serializers.StringRelatedField(source="assignee")
 
     class Meta:
         model = Task
         fields = ("id", "project", "title", "description", "author", "assignee", "status",
-                  "priority", "deadline", "completed_at", "is_overdue", "created_at", "project_name", "assignee_name")
+                  "priority", "deadline", "completed_at", "is_overdue", "created_at", "project_name", "assignee_name", "project_manager")
         read_only_fields = ("author",)
 
     def validate(self, attrs):
