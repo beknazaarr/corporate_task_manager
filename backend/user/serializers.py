@@ -30,11 +30,12 @@ class RegisterSerializer(BaseUserSerializer):
 
 class ProfileSerializer(BaseUserSerializer):
     """Свой профиль: роль и отдел менять нельзя."""
+    department_name = serializers.StringRelatedField(source="department")
 
     class Meta:
         model = User
         fields = ("id", "username", "email", "first_name", "last_name",
-                  "phone", "position", "role", "department")
+                  "phone", "position", "role", "department", "department_name")
         read_only_fields = ("username", "position", "role", "department")
 
 
@@ -48,6 +49,11 @@ class UserSerializer(BaseUserSerializer):
                   "phone", "position", "role", "department", "is_active")
 
     def validate(self, attrs):
+        request = self.context.get("request")
+        if request and self.instance == request.user and (
+                attrs.get("role", self.instance.role) != self.instance.role
+                or attrs.get("is_active") is False):
+            raise serializers.ValidationError("Нельзя отключить себя или изменить свою роль.")
         if not self.instance and not attrs.get("password"):
             raise serializers.ValidationError({"password": "Обязательное поле."})
         return attrs

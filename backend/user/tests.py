@@ -33,3 +33,9 @@ class AuthTests(APITestCase):
         self.assertEqual(self.client.post("/api/users/password-reset/confirm/", data).status_code, 200)
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password("An0ther-pass-2"))
+
+    def test_admin_cannot_disable_self(self):
+        self.user.role = "admin"
+        self.user.save()
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.delete(f"/api/users/{self.user.id}/").status_code, 403)

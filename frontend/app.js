@@ -89,10 +89,16 @@ const pages = {
   async tasks(id) {
     if (id) return taskPage(id);
     const tasks = await request("tasks/");
-    const card = t => `<a class="card task ${t.is_overdue && t.status !== "done" ? "late" : ""}" draggable="true" data-id="${t.id}" href="#tasks/${t.id}">
+    const card = t => `<a data-project="${t.project}" data-assignee="${t.assignee ?? ""}" data-priority="${t.priority}" class="card task ${t.is_overdue && t.status !== "done" ? "late" : ""}" draggable="true" data-id="${t.id}" href="#tasks/${t.id}">
       <b>${esc(t.title)}</b><br><small>${esc(t.project_name)}<br>${esc(t.assignee_name || "Без исполнителя")}</small><br>
       <span class="tag p${t.priority}">${PRIORITY[t.priority]}</span><span class="tag date">${date(t.deadline)}</span></a>`;
-    app.innerHTML = `<h2>Задачи</h2>${boss() ? await taskForm() : ""}<div class="board">
+    app.innerHTML = `<h2>Задачи</h2>${boss() ? await taskForm() : ""}<div class="filters">
+      <input data-filter="search" type="search" placeholder="Поиск по названию">
+      ${[["project", "Все проекты", Object.fromEntries(tasks.map(t => [t.project, t.project_name]))],
+         ["assignee", "Все исполнители", Object.fromEntries(tasks.filter(t => t.assignee).map(t => [t.assignee, t.assignee_name]))],
+         ["priority", "Любой приоритет", PRIORITY]]
+        .map(([key, label, map]) => `<select data-filter="${key}"><option value="">${label}</option>${options(map)}</select>`).join("")}</div>
+      <div class="board">
       ${Object.entries(STATUS).map(([key, name]) => {
         const list = tasks.filter(t => t.status === key);
         return `<section class="column" data-status="${key}" style="--c:var(--${key})"><h3>${name}<span>${list.length}</span></h3>
@@ -109,6 +115,16 @@ const pages = {
         if (id) request(`tasks/${id}/`, "PATCH", {status: col.dataset.status}).then(route).catch(fail);
       };
     });
+    const apply = () => app.querySelectorAll(".column").forEach(col => {
+      col.querySelectorAll(".task").forEach(el => el.hidden = Object.entries(filters).some(([key, value]) => value &&
+        (key === "search" ? !el.querySelector("b").textContent.toLowerCase().includes(value.toLowerCase()) : el.dataset[key] !== value)));
+      col.querySelector("h3 span").textContent = col.querySelectorAll(".task:not([hidden])").length;
+    });
+    app.querySelectorAll("[data-filter]").forEach(el => {
+      el.value = filters[el.dataset.filter] || "";
+      el.oninput = () => { filters[el.dataset.filter] = el.value; apply(); };
+    });
+    apply();
     bindTaskForm("tasks/", "POST");
   },
 
@@ -123,6 +139,7 @@ const pages = {
     app.innerHTML = id ? `<h2>${esc(project?.name)}</h2>${canEdit ? form : ""}` :
       `<h2>Проекты</h2>${boss() ? form : ""}` + projects.map(p => `<a class="card" href="#projects/${p.id}">
         <b>${esc(p.name)}</b><br><progress value="${p.progress}" max="100"></progress> ${p.progress}%</a>`).join("");
+    if (canEdit) deleteButton("Удалить проект", `projects/${id}/`, "projects");
     onSubmit("#project", async data => {
       await request(id ? `projects/${id}/` : "projects/", id ? "PATCH" : "POST",
         {name: data.get("name"), members: data.getAll("members")});
@@ -133,8 +150,9 @@ const pages = {
   async notifications() {
     const items = await request("notifications/");
     app.innerHTML = `<h2>Уведомления</h2><button id="read">Прочитать все</button><p></p>` +
-      items.map(n => `<a class="card" href="#tasks/${n.task}">${n.is_read ? esc(n.message) : `<b>${esc(n.message)}</b>`}
+      items.map(n => `<a class="card" data-note="${n.id}" href="#tasks/${n.task}">${n.is_read ? esc(n.message) : `<b>${esc(n.message)}</b>`}
         <br><small>${date(n.created_at)}</small></a>`).join("");
+    app.querySelectorAll("[data-note]").forEach(el => el.onclick = () => request(`notifications/${el.dataset.note}/read/`, "POST").catch(fail));
     $("#read").onclick = () => request("notifications/read-all/", "POST").then(route).catch(fail);
   },
 
@@ -173,6 +191,7 @@ async function taskPage(id) {
     <form id="upload"><input type="file" name="file" required><button>Загрузить</button></form>
     <h3>Комментарии</h3>${comments.map(c => `<div class="card"><small>${esc(c.author_name)} · ${date(c.created_at)}</small><br>${esc(c.text)}</div>`).join("")}
     <form id="comment"><textarea name="text" required></textarea><button>Отправить</button></form>`;
+  if (boss()) deleteButton("Удалить задачу", `tasks/${id}/`, "tasks");
   $("#status").onchange = e => request(`tasks/${id}/`, "PATCH", {status: e.target.value}).then(route).catch(fail);
   bindTaskForm(`tasks/${id}/`, "PATCH");
   onSubmit("#upload", async data => { data.append("task", id); await request("attachments/", "POST", data); route(); });
@@ -189,6 +208,70 @@ async function taskPage(id) {
   });
 }
 
+const filters = {};
+
+function deleteButton(text, url, back) {
+  app.insertAdjacentHTML("beforeend", `<p><button class="danger" id="del">${text}</button></p>`);
+  $("#del").onclick = () => confirm(text + "? Отменить это нельзя.") &&
+    request(url, "DELETE").then(() => location.hash = back).catch(fail);
+}
+
+const input = (name, label, value = "", type = "text", required = false) =>
+  `<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${required ? "required" : ""}></label>`;
+
+Object.assign(pages, {
+  async profile() {
+    app.innerHTML = `<h2>Профиль</h2><div class="card"><b>${esc(me.username)}</b><br>
+      Должность: ${esc(me.position || "не указана")}<br>Отдел: ${esc(me.department_name || "не указан")}</div>
+      <form id="profile">${input("first_name", "Имя", me.first_name)}${input("last_name", "Фамилия", me.last_name)}
+      ${input("email", "Email", me.email, "email")}${input("phone", "Телефон", me.phone, "tel")}<button>Сохранить</button></form>`;
+    onSubmit("#profile", async data => { await request("users/me/", "PATCH", Object.fromEntries(data)); route(); });
+  },
+
+  async users(id) {
+    if (me.role !== "admin") return;
+    const [users, departments] = await Promise.all([request("users/"), request("departments/")]);
+    const u = users.find(x => x.id == id);
+    app.innerHTML = `<h2>Сотрудники</h2><form id="user">${input("username", "Логин", u?.username, "text", true)}
+      ${input("password", u ? "Новый пароль (необязательно)" : "Пароль", "", "password", !u)}
+      ${input("first_name", "Имя", u?.first_name)}${input("last_name", "Фамилия", u?.last_name)}
+      ${input("email", "Email", u?.email, "email")}${input("phone", "Телефон", u?.phone)}${input("position", "Должность", u?.position)}
+      <select name="role">${options({employee: "Сотрудник", manager: "Руководитель", admin: "Администратор"}, u?.role)}</select>
+      <select name="department"><option value="">Без отдела</option>${options(Object.fromEntries(departments.map(d => [d.id, d.name])), u?.department)}</select>
+      <select name="is_active">${options({true: "Активен", false: "Отключён"}, u?.is_active ?? true)}</select>
+      <button>${u ? "Сохранить" : "Добавить сотрудника"}</button></form>
+      ${users.map(x => `<a class="card" href="#users/${x.id}"><b>${esc(x.username)}</b> ${esc(x.first_name)} ${esc(x.last_name)}<br>
+        <small>${esc(x.position)} ${x.is_active ? "" : "(отключён)"}</small></a>`).join("")}`;
+    onSubmit("#user", async form => {
+      const data = Object.fromEntries(form);
+      if (!data.password) delete data.password;
+      data.department ||= null;
+      await request(u ? `users/${u.id}/` : "users/", u ? "PATCH" : "POST", data);
+      location.hash = "users";
+      if (!u) route();
+    });
+  },
+
+  async departments(id) {
+    if (me.role !== "admin") return;
+    const [items, users] = await Promise.all([request("departments/"), request("users/")]);
+    const d = items.find(x => x.id == id);
+    app.innerHTML = `<h2>Отделы</h2><form id="department">${input("name", "Название", d?.name, "text", true)}
+      ${input("description", "Описание", d?.description)}
+      <select name="head"><option value="">Без начальника</option>${options(Object.fromEntries(users.filter(u => u.is_active).map(u => [u.id, u.username])), d?.head)}</select>
+      <button>${d ? "Сохранить" : "Добавить отдел"}</button></form>
+      ${items.map(x => `<a class="card" href="#departments/${x.id}"><b>${esc(x.name)}</b><br><small>Сотрудников: ${x.employees_count}</small></a>`).join("")}`;
+    if (d) deleteButton("Удалить отдел", `departments/${d.id}/`, "departments");
+    onSubmit("#department", async form => {
+      const data = Object.fromEntries(form);
+      data.head ||= null;
+      await request(d ? `departments/${d.id}/` : "departments/", d ? "PATCH" : "POST", data);
+      location.hash = "departments";
+      if (!d) route();
+    });
+  },
+});
+
 async function route() {
   const [page, id] = (location.hash.slice(1) || "tasks").split("/");
   try {
@@ -198,7 +281,7 @@ async function route() {
     }
     me = await request("users/me/");
     $("#nav").innerHTML = `<strong>TaskFlow</strong><a href="#tasks">Задачи</a><a href="#projects">Проекты</a><a href="#notifications">Уведомления</a>
-      ${boss() ? '<a href="#reports">Отчёты</a>' : ""}<a href="#" id="logout">Выйти (${esc(me.username)})</a>`;
+      ${boss() ? '<a href="#reports">Отчёты</a>' : ""}${me.role === "admin" ? '<a href="#users">Сотрудники</a><a href="#departments">Отделы</a>' : ""}<a href="#profile">Профиль</a><a href="#" id="logout">Выйти (${esc(me.username)})</a>`;
     $("#logout").onclick = async e => {
       e.preventDefault();
       await request("users/logout/", "POST").catch(() => {});
@@ -206,6 +289,8 @@ async function route() {
       location.hash = "login";
     };
     document.querySelector(`#nav a[href="#${page}"]`)?.classList.add("active");
+    const unread = (await request("notifications/")).filter(n => !n.is_read).length;
+    if (unread) $('#nav a[href="#notifications"]').insertAdjacentHTML("beforeend", `<span class="badge">${unread}</span>`);
     await (pages[page] || pages.tasks)(id);
   } catch (error) { fail(error); }
 }

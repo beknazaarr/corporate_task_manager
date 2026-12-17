@@ -5,6 +5,7 @@ from django.utils.http import urlsafe_base64_encode
 from rest_framework import generics, status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
@@ -79,6 +80,8 @@ class UserViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         # Отключаем, а не удаляем: задачи и проекты сотрудника сохраняются
+        if instance == self.request.user:
+            raise PermissionDenied("Нельзя отключить себя.")
         instance.is_active = False
         instance.save()
         Token.objects.filter(user=instance).delete()
